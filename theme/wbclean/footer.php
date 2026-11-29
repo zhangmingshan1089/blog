@@ -271,13 +271,23 @@
     document.body.appendChild(bar);
   }
   var ticking = false;
+  var artH = 0;
+  var scrollIdle = 0;
   function onScroll(){
     var y = window.pageYOffset || docEl.scrollTop || 0;
+    /* 滚动期间临时摘掉顶栏/悬浮球的高斯模糊：静止时视觉完全一致，
+       滚动时省掉每帧对整条顶栏的重采样，低端机上最见效。
+       手一停 160ms 就恢复，肉眼基本看不出来。 */
+    docEl.classList.add('is-scrolling');
+    clearTimeout(scrollIdle);
+    scrollIdle = setTimeout(function(){ docEl.classList.remove('is-scrolling'); }, 160);
     if (topbar) topbar.classList.toggle('scrolled', y > 6);
     if (toTop) toTop.classList.toggle('on', y > 700 && !!article);
     if (bar && article) {
       var r = article.getBoundingClientRect();
-      var total = article.offsetHeight - window.innerHeight + 160;
+      /* 正文高度在滚动中不会变，别每帧都量（会强制同步布局） */
+      if (!artH) artH = article.offsetHeight;
+      var total = artH - window.innerHeight + 160;
       var p = total > 0 ? Math.min(1, Math.max(0, (-r.top + 120) / total)) : 0;
       bar.style.width = (p * 100).toFixed(2) + '%';
     }
@@ -286,7 +296,7 @@
   window.addEventListener('scroll', function(){
     if (!ticking) { ticking = true; window.requestAnimationFrame(onScroll); }
   }, { passive: true });
-  window.addEventListener('resize', onScroll, { passive: true });
+  window.addEventListener('resize', function(){ artH = 0; onScroll(); }, { passive: true });
   onScroll();
 
   if (toTop) toTop.addEventListener('click', function(){
@@ -433,7 +443,7 @@
 })();
 </script>
 <?php /* ---------- 现代主题动效层：抛物轨迹 / 玻璃光场（纸质档案下自动空转） ---------- */ ?>
-<script src="<?php $this->options->themeUrl('assets/tech.js'); ?>?v=3" defer></script>
+<script src="<?php $this->options->themeUrl('assets/tech.js'); ?>?v=5" defer></script>
 <?php /* ---------- 全站音乐播放器（右下角，样式与脚本都在 /music/） ---------- */ ?>
 <?php
 /* 播放器样式内联：16KB 换一次往返，跨境这笔账划算；文件缺失就退回外链 */
@@ -441,10 +451,10 @@ $__wbp = dirname(dirname(dirname(__DIR__))) . '/music/player.css';
 if (is_readable($__wbp)) {
     echo '<style id="wb-player-css">' . file_get_contents($__wbp) . '</style>';
 } else {
-    echo '<link rel="stylesheet" href="' . htmlspecialchars($fBase, ENT_QUOTES) . '/music/player.css?v=8">';
+    echo '<link rel="stylesheet" href="' . htmlspecialchars($fBase, ENT_QUOTES) . '/music/player.css?v=9">';
 }
 ?>
-<script src="<?php echo htmlspecialchars($fBase, ENT_QUOTES); ?>/music/player.js?v=9" defer></script>
+<script src="<?php echo htmlspecialchars($fBase, ENT_QUOTES); ?>/music/player.js?v=10" defer></script>
 <?php $this->footer(); ?>
 </body>
 </html>

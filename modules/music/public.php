@@ -154,7 +154,7 @@ function wb_pub_head(array $c): void
 <?php if ($ogImage !== ''): ?>
 <meta name="twitter:image" content="<?php echo h($ogImage); ?>">
 <?php endif; ?>
-<link rel="stylesheet" href="<?php echo h($base); ?>/player.css?v=8">
+<link rel="stylesheet" href="<?php echo h($base); ?>/player.css?v=9">
 <?php
     if (!empty($c['preload_image'])) {
         echo '<link rel="preload" as="image" href="' . h((string)$c['preload_image']) . '" fetchpriority="high">' . "\n";
@@ -288,7 +288,7 @@ function wb_pub_footer(array $c): void
   });
 })();
 </script>
-<script src="<?php echo h($base); ?>/player.js?v=9" defer></script>
+<script src="<?php echo h($base); ?>/player.js?v=10" defer></script>
 </body>
 </html>
 <?php

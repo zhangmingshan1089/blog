@@ -38,6 +38,7 @@
     out: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><path d="M4 15h2.6v5H5.2A1.2 1.2 0 0 1 4 18.8z"/><path d="M20 15h-2.6v5h1.4a1.2 1.2 0 0 0 1.2-1.2z"/></svg>',
     x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
     check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5 9.5 17.5 19.5 6.5"/></svg>',
+    timer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13.6" r="7.4"/><path d="M12 10v4l2.6 1.6"/><path d="M9.3 2.9h5.4M12 2.9v2.1"/></svg>',
     bt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 7.5 15.5 16.5 12 20V4l3.5 3.5L8.5 16.5"/></svg>',
     noteBig: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.6"/><circle cx="16.5" cy="16" r="2.6"/></svg>'
   };
@@ -72,6 +73,18 @@
   var seeking = false;
   var loading = false;
   var tried = false;
+
+  /* 定时关闭：只存绝对时间戳，换页面、后台休眠醒来都能算准 */
+  var TK = 'wb_music_timer_v1';
+  var tm = { endAt: 0, mode: '', min: 0, id: '', iv: 0, fading: false, vol0: 0 };
+  try {
+    var tj = JSON.parse(localStorage.getItem(TK) || '{}');
+    if (tj && typeof tj === 'object') {
+      if (tj.mode === 'track' && tj.id) { tm.mode = 'track'; tm.id = String(tj.id); }
+      else if (tj.endAt > Date.now()) { tm.mode = 'clock'; tm.endAt = tj.endAt; tm.min = tj.min || 0; }
+      else localStorage.removeItem(TK);
+    }
+  } catch (e) {}
 
   try {
     var st = JSON.parse(localStorage.getItem(LS) || '{}');
@@ -130,6 +143,9 @@
         '<button class="mu-chip" id="muOutBtn" type="button" aria-expanded="false" title="播放设备">' +
           I.out + '<span id="muOutLabel">本机</span>' +
         '</button>' +
+        '<button class="mu-chip" id="muTimerBtn" type="button" aria-expanded="false" title="定时关闭">' +
+          I.timer + '<span id="muTimerLabel">定时</span>' +
+        '</button>' +
         '<span class="mu-q" id="muQ"></span>' +
       '</div>' +
       '<p class="mu-note is-empty" id="muNote"></p>' +
@@ -169,6 +185,26 @@
         '</div>' +
         '<p class="mu-sheet-f" id="muOutHint">蓝牙耳机连上后会出现在上面，播放中切换不打断。</p>' +
       '</div>' +
+      '<div class="mu-sheet" id="muTimerSheet">' +
+        '<div class="mu-sheet-h">' +
+          '<b>定时关闭</b><span class="mu-sheet-s" id="muTimerState">睡前听一会儿，到点自己停</span>' +
+          '<button class="mu-x" type="button" data-fold="timer" aria-label="收起">' + I.x + '</button>' +
+        '</div>' +
+        '<div class="mu-tg" id="muTg">' +
+          '<button type="button" data-tm="15">15 分钟</button>' +
+          '<button type="button" data-tm="30">30 分钟</button>' +
+          '<button type="button" data-tm="45">45 分钟</button>' +
+          '<button type="button" data-tm="60">1 小时</button>' +
+          '<button type="button" data-tm="90">1.5 小时</button>' +
+          '<button type="button" data-tm="track">播完这首</button>' +
+        '</div>' +
+        '<div class="mu-tleft" id="muTLeft" hidden>' +
+          '<span>剩余</span><b id="muTLeftN">--:--</b>' +
+          '<i class="mu-tbar"><u id="muTBar"></u></i>' +
+        '</div>' +
+        '<p class="mu-sheet-f">到点先淡出 3 秒再暂停，不会突然静音；换页面、切风格都不影响倒计时。</p>' +
+        '<button class="mu-tcancel" id="muTCancel" type="button" hidden>取消定时</button>' +
+      '</div>' +
       '<div class="mu-list-wrap">' +
         '<button class="mu-list-toggle" id="muListBtn" type="button" aria-expanded="false">' +
           '<span id="muListName">播放列表</span> <b id="muCount">0</b>' + I.chev +
@@ -178,6 +214,7 @@
     '</div>' +
     '<button class="mu-fab" id="muFab" type="button" aria-label="打开音乐播放器" aria-expanded="false" title="听点东西">' +
       '<span class="mu-ring"></span>' + I.note + I.pauseFab +
+      '<span class="mu-tbadge" id="muTBadge" hidden></span>' +
     '</button>' +
     '<span class="mu-tip" id="muTip">点这里听点东西</span>';
 
@@ -335,6 +372,8 @@
     if (i >= tracks.length) i = 0;
     idx = i;
     arm(idx);
+    /* 「播完这首」跟随当前曲目：中途切歌，定时跟到新歌末尾 */
+    if (tm.mode === 'track') { tm.id = String(tracks[i].id); tmSave(); paintTimer(); }
     paintTrack();
     persist();
     if (autoplay !== false) play();
@@ -423,6 +462,7 @@
     elPlay.setAttribute('aria-label', '播放');
     elPlay.title = '播放';
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+    savePos(true);
   });
   audio.addEventListener('loadedmetadata', function () {
     if (isFinite(audio.duration)) {
@@ -442,14 +482,33 @@
       elCur.textContent = fmt(audio.currentTime);
     }
     syncPosition();
+    savePos();
   });
   audio.addEventListener('ended', function () {
+    /* 「播完这首」的定时优先于单曲循环：到这一首结束就收工 */
+    if (tm.mode === 'track' && (!tm.id || (current() && String(current().id) === tm.id))) {
+      tmClear();
+      try { audio.pause(); } catch (e) {}
+      savePos(true);
+      showTip('这首播完了，晚安', 6000);
+      return;
+    }
     if (mode === 'one') { audio.currentTime = 0; play(); return; }
     next(true);
   });
   audio.addEventListener('error', function () {
     if (!tracks.length) return;
     root.classList.remove('is-playing');
+    /* 断网时别急着连跳下一首，把队列刷完；网络回来再接着放 */
+    if (navigator.onLine === false) {
+      elArtist.textContent = '网络断了，等会儿再放';
+      var back = function () {
+        window.removeEventListener('online', back);
+        if (tracks.length) play();
+      };
+      window.addEventListener('online', back);
+      return;
+    }
     elArtist.textContent = '这首暂时放不了，跳下一首';
     setTimeout(function () {
       if (tracks.length > 1) next(true);
@@ -457,6 +516,7 @@
     }, 900);
   });
   audio.addEventListener('volumechange', function () {
+    if (tm.fading) return;
     vol = audio.volume;
     muted = audio.muted || audio.volume === 0;
     elVol.value = String(Math.round((muted ? 0 : vol) * 100));
@@ -532,6 +592,283 @@
   $('muListBtn').addEventListener('click', function () {
     var on = root.classList.toggle('is-list');
     this.setAttribute('aria-expanded', on ? 'true' : 'false');
+  });
+
+  /* =========================================================
+     定时关闭（睡眠定时）
+     ---------------------------------------------------------
+     clock —— 存绝对时间戳，每秒对一次表；后台标签被节流也不跑偏
+     track —— 记住当前曲目，播到 ended 时才停
+     到点不硬切，先 3 秒把音量降到 0 再暂停，半夜不会被“啪”一下吵醒
+     ========================================================= */
+  var elTimerBtn = $('muTimerBtn'), elTimerLabel = $('muTimerLabel'),
+      elTimerSheet = $('muTimerSheet'), elTimerState = $('muTimerState'),
+      elTg = $('muTg'), elTLeft = $('muTLeft'), elTLeftN = $('muTLeftN'),
+      elTBar = $('muTBar'), elTCancel = $('muTCancel'), elTBadge = $('muTBadge');
+  var tipBase = elTip.textContent, tipTimer = 0;
+
+  function showTip(msg, ms) {
+    elTip.textContent = msg;
+    elTip.classList.add('on');
+    clearTimeout(tipTimer);
+    tipTimer = setTimeout(function () {
+      elTip.classList.remove('on');
+      setTimeout(function () {
+        if (!elTip.classList.contains('on')) elTip.textContent = tipBase;
+      }, 320);
+    }, ms || 4200);
+  }
+
+  function tmSave() {
+    try {
+      if (!tm.endAt && tm.mode !== 'track') localStorage.removeItem(TK);
+      else localStorage.setItem(TK, JSON.stringify({ endAt: tm.endAt, mode: tm.mode, min: tm.min, id: tm.id }));
+    } catch (e) {}
+  }
+
+  function tmLeft() { return tm.endAt ? Math.max(0, tm.endAt - Date.now()) : 0; }
+
+  /* 面板里的倒计时：mm:ss，超过一小时才显示 h:mm:ss */
+  function hm(ms) {
+    var s = Math.ceil(ms / 1000);
+    var h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+    if (h > 0) return h + ':' + ('0' + m).slice(-2) + ':' + ('0' + x).slice(-2);
+    return m + ':' + ('0' + x).slice(-2);
+  }
+  function cn(ms) {
+    var s = Math.ceil(ms / 1000);
+    if (s >= 3600) {
+      var h = Math.floor(s / 3600), m = Math.round(s % 3600 / 60);
+      return h + ' 小时' + (m ? ' ' + m + ' 分' : '');
+    }
+    if (s >= 60) {
+      var mm = Math.floor(s / 60), ss = s % 60;
+      return mm + ' 分' + (ss ? ' ' + ss + ' 秒' : '');
+    }
+    return s + ' 秒';
+  }
+
+  function paintTimer() {
+    var on = (tm.mode === 'clock' && tm.endAt > 0) || tm.mode === 'track';
+    var bs = elTg.querySelectorAll('button');
+    for (var i = 0; i < bs.length; i++) bs[i].classList.remove('on');
+    elTimerBtn.classList.toggle('on', on);
+    elTCancel.hidden = !on;
+    elTLeft.hidden = !on;
+    elTBadge.hidden = !on;
+    if (!on) {
+      elTimerLabel.textContent = '定时';
+      elTimerState.textContent = '睡前听一会儿，到点自己停';
+      elTLeftN.textContent = '--:--';
+      elTBar.style.width = '0%';
+      elTBadge.textContent = '';
+      elTimerBtn.title = '定时关闭';
+      return;
+    }
+    if (tm.mode === 'track') {
+      elTimerLabel.textContent = '本曲后';
+      elTimerState.textContent = '这一首播完就停';
+      elTLeftN.textContent = '等这首播完';
+      elTBar.style.width = '100%';
+      elTBadge.textContent = '1';
+      elTimerBtn.title = '播完当前这首就停';
+      var bt = elTg.querySelector('[data-tm="track"]');
+      if (bt) bt.classList.add('on');
+      return;
+    }
+    var left = tmLeft(), total = (tm.min || 1) * 60000;
+    elTimerLabel.textContent = hm(left);
+    elTimerState.textContent = '还剩 ' + cn(left);
+    elTLeftN.textContent = hm(left);
+    elTBar.style.width = Math.max(0, Math.min(100, left / total * 100)).toFixed(2) + '%';
+    elTBadge.textContent = left >= 3600000 ? Math.ceil(left / 3600000) + 'h' : Math.ceil(left / 60000) + '';
+    elTimerBtn.title = '定时关闭 · 还剩 ' + cn(left);
+    var bm = elTg.querySelector('[data-tm="' + tm.min + '"]');
+    if (bm) bm.classList.add('on');
+  }
+
+  function tmStopTick() { if (tm.iv) { clearInterval(tm.iv); tm.iv = 0; } }
+  function tmStartTick() { if (!tm.iv) tm.iv = setInterval(tmTick, 1000); }
+
+  function tmTick() {
+    if (tm.mode === 'clock') {
+      if (!tm.endAt) { tmStopTick(); paintTimer(); return; }
+      if (Date.now() >= tm.endAt) { tmClear(); tmFire(); return; }
+    } else if (tm.mode !== 'track') {
+      tmStopTick(); paintTimer(); return;
+    }
+    paintTimer();
+  }
+
+  function tmClear() {
+    tmStopTick();
+    tm.endAt = 0; tm.mode = ''; tm.min = 0; tm.id = '';
+    tmSave();
+    paintTimer();
+  }
+
+  /** 3 秒淡出再暂停；淡出期间 volumechange 不写存档，免得把用户音量记成 0 */
+  function fadeOutStop(msg) {
+    if (tm.fading) return;
+    tm.fading = true;
+    tm.vol0 = audio.volume > 0 ? audio.volume : 0.8;
+    var start = audio.volume, i = 0, steps = 30;
+    var iv = setInterval(function () {
+      i++;
+      try { audio.volume = Math.max(0, start * (1 - i / steps)); } catch (e) {}
+      if (i < steps) return;
+      clearInterval(iv);
+      try { audio.pause(); } catch (e) {}
+      try { audio.volume = tm.vol0; } catch (e) {}
+      tm.fading = false;
+      pendingResume = false;
+      root.classList.remove('is-resume');
+      savePos(true);
+      showTip(msg || '已停止播放', 5600);
+    }, 100);
+  }
+
+  function tmFire() {
+    var was = !audio.paused;
+    tmClear();
+    if (!was) { showTip('定时到了，音乐本来就是停的'); return; }
+    fadeOutStop('到点啦，晚安');
+  }
+
+  function tmSet(val) {
+    if (val === 'track') {
+      var t = current();
+      if (!t) { showTip('先从列表里选一首'); return; }
+      tm.mode = 'track'; tm.id = String(t.id); tm.min = 0; tm.endAt = 0;
+      showTip('这一首播完就停');
+    } else {
+      var min = parseInt(val, 10) || 0;
+      if (min <= 0) return;
+      tm.mode = 'clock'; tm.min = min; tm.endAt = Date.now() + min * 60000; tm.id = '';
+      showTip(min >= 60 ? (min / 60) + ' 小时后停' : min + ' 分钟后停');
+    }
+    tmSave(); tmStartTick(); paintTimer();
+  }
+
+  function foldTimer(on) {
+    elTimerSheet.classList.toggle('on', on);
+    elTimerBtn.setAttribute('aria-expanded', on ? 'true' : 'false');
+  }
+
+  elTimerBtn.addEventListener('click', function () {
+    var on = !elTimerSheet.classList.contains('on');
+    if (on) { foldCh(false); foldOut(false); }
+    foldTimer(on);
+  });
+  elTg.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('button[data-tm]') : null;
+    if (!b) return;
+    tmSet(b.getAttribute('data-tm'));
+  });
+  elTCancel.addEventListener('click', function () {
+    if (!tm.mode) return;
+    tmClear();
+    showTip('定时已取消');
+  });
+  if (tm.mode) tmStartTick();
+  paintTimer();
+
+  /* =========================================================
+     跨页面续播
+     ---------------------------------------------------------
+     Typecho 是多页站点，跳转必然卸载文档、换掉 audio 元素。
+     把「哪首、放到第几秒、是不是在放」写进 localStorage，
+     新页面起来后接着原位置播；被浏览器自动播放策略拦下时，
+     留一个一次性手势兜底：点页面任何地方就续上。
+     ========================================================= */
+  var PK = 'wb_music_pos_v1';
+  var pendingResume = false;
+  var resumeId = '';
+  var posW = 0;
+
+  function curId() { var t = current(); return t ? String(t.id) : ''; }
+
+  function savePos(force) {
+    var id = curId();
+    if (!id) return;
+    var now = Date.now();
+    if (!force && now - posW < 1500) return;
+    posW = now;
+    try {
+      localStorage.setItem(PK, JSON.stringify({
+        id: id,
+        t: audio.currentTime || 0,
+        d: isFinite(audio.duration) ? audio.duration : 0,
+        playing: !audio.paused && !audio.ended,
+        at: now
+      }));
+    } catch (e) {}
+  }
+
+  function resumeNow() {
+    if (!pendingResume) return;
+    pendingResume = false;
+    root.classList.remove('is-resume');
+    var p = audio.play();
+    if (p && p.catch) p.catch(function () {});
+  }
+
+  function restorePos() {
+    var st;
+    try { st = JSON.parse(localStorage.getItem(PK) || '{}'); } catch (e) { return; }
+    if (!st || !st.id || !st.playing) return;
+    var age = Date.now() - (st.at || 0);
+    /* 超过一分钟的存档不续：隔天打开页面不该突然出声 */
+    if (age < 0 || age > 60000) return;
+    if (tm.mode === 'clock' && tm.endAt && Date.now() >= tm.endAt) { tmClear(); return; }
+
+    var wantId = String(st.id);
+    var pos = (st.t || 0) + age / 1000;
+    if (st.d > 0 && pos > st.d - 2) return;
+
+    /* 单曲页的 audio 已经 SSR 成「这一首」，页面正文写的就是它。
+       如果续播的是另一首，画面和声音会对不上，这种情况让页面说话。 */
+    if (reusedAudio) {
+      var ss = (audio.getAttribute('src') || '');
+      var mm = /[?&]get=([^&]+)/.exec(ss);
+      var ssrId = mm ? decodeURIComponent(mm[1]) : '';
+      if (ssrId && ssrId !== wantId) return;
+    }
+
+    resumeId = wantId;
+    audio.setAttribute('data-id', wantId);
+    var cur = audio.getAttribute('src') || '';
+    if (cur.indexOf('get=' + encodeURIComponent(wantId)) === -1) {
+      audio.src = API + '/?get=' + encodeURIComponent(wantId);
+    }
+
+    var seek = function () {
+      try {
+        var d = isFinite(audio.duration) ? audio.duration : 0;
+        audio.currentTime = d > 0 ? Math.min(pos, Math.max(0, d - 1)) : pos;
+      } catch (e) {}
+    };
+    if (audio.readyState >= 1) seek();
+    else audio.addEventListener('loadedmetadata', seek);
+
+    var p = audio.play();
+    if (p && p.catch) {
+      p.catch(function () {
+        pendingResume = true;
+        root.classList.add('is-resume');
+        showTip('点一下继续播放', 9000);
+      });
+    }
+    if (!tracks.length) fetchList(false);
+  }
+
+  document.addEventListener('pointerdown', function () { resumeNow(); }, true);
+  document.addEventListener('keydown', function () { resumeNow(); }, true);
+  window.addEventListener('pagehide', function () { savePos(true); });
+  window.addEventListener('beforeunload', function () { savePos(true); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') savePos(true);
+    else if (tm.mode) tmTick();
   });
 
   /* 开关面板 */
@@ -866,7 +1203,9 @@
   var xBtns = root.querySelectorAll('[data-fold]');
   for (var xi = 0; xi < xBtns.length; xi++) {
     xBtns[xi].addEventListener('click', function () {
-      if (this.getAttribute('data-fold') === 'ch') foldCh(false);
+      var f = this.getAttribute('data-fold');
+      if (f === 'ch') foldCh(false);
+      else if (f === 'timer') foldTimer(false);
       else foldOut(false);
     });
   }
@@ -1019,7 +1358,7 @@
           paintList();
           return;
         }
-        var keepId = current() ? String(current().id) : '';
+        var keepId = current() ? String(current().id) : resumeId;
         tracks = j.tracks;
         if (j.playlist && j.playlist.title) {
           var ln = $('muListName');
@@ -1042,6 +1381,7 @@
         } else if (!(idx >= 0 && idx < tracks.length)) {
           idx = 0;
         }
+        resumeId = '';
         paintTrack();
         if (autoplay) play();
         maybeTip();
@@ -1059,6 +1399,7 @@
     if (!tracks.length) return;
     setTimeout(function () {
       if (root.classList.contains('is-open')) return;
+      if (elTip.classList.contains('on')) return;
       elTip.classList.add('on');
       setTimeout(function () { elTip.classList.remove('on'); }, 5200);
     }, 2600);
@@ -1088,7 +1429,16 @@
       ensureList(function () { load(0, true); open(); });
     },
     open: open,
-    close: function () { stopNow(); close(); }
+    close: function () { stopNow(); close(); },
+    /* 后台「试听」按钮用：先停全站播放器，避免两条声音叠在一起 */
+    pause: function () { try { audio.pause(); } catch (e) {} },
+    isPlaying: function () { return !audio.paused; },
+    /** min 传分钟数，传 'off' 取消；'track' 播完当前这首停 */
+    timer: function (min) { if (min === 'off' || min === 0) tmClear(); else tmSet(min); },
+    timerLeft: function () { return tm.mode === 'track' ? -1 : tmLeft(); },
+    state: function () {
+      return { id: curId(), playing: !audio.paused, timer: tm.mode, left: tmLeft() };
+    }
   };
 
   /* ---------------- 挂载 ---------------- */
@@ -1096,6 +1446,8 @@
     document.body.appendChild(root);
     if (!audio.parentNode) document.body.appendChild(audio);
     audio.volume = vol;
+    /* 上一页正在放：接着原位置续上，别从第一秒重来 */
+    restorePos();
     // 首屏稳定后再拉列表，不抢带宽
     var kick = function () { fetchList(false); };
     if ('requestIdleCallback' in window) {

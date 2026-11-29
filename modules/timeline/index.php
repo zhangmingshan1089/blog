@@ -488,8 +488,8 @@ html[data-style="tech"][data-theme="dark"] .nav-toggle{background:rgba(255,255,2
 })();
 </script>
 
-<link rel="stylesheet" href="/music/player.css?v=6">
-<script src="/music/player.js?v=6" defer></script>
+<link rel="stylesheet" href="/music/player.css?v=9">
+<script src="/music/player.js?v=10" defer></script>
 <script>(function(){var b=document.getElementById('styleBtn');if(!b)return;
 b.addEventListener('click',function(){var d=document.documentElement;var n=d.getAttribute('data-style')==='tech'?'paper':'tech';
 d.setAttribute('data-style',n);try{localStorage.setItem('wb-style',n);}catch(e){window.scrollTo(0,0);}});})();</script>

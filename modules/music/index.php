@@ -54,6 +54,16 @@ if (!file_exists(UP_DIR . '/index.html')) {
     @file_put_contents(UP_DIR . '/index.html', '');
 }
 
+// ============ 跨域预检 ============
+if (strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'OPTIONS') {
+    header('Access-Control-Allow-Origin: *');
+    header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+    header('Access-Control-Allow-Headers: Content-Type, Accept');
+    header('Access-Control-Max-Age: 86400');
+    http_response_code(204);
+    exit;
+}
+
 // ============ 会话 ============
 /* 公开接口（列表、音频流）不启会话：PHP 的 session 文件锁会让并发的 Range 请求排队，
    一首歌拖进度条会连带把列表请求卡住。这里只在需要鉴权的请求上开会话。 */
@@ -99,6 +109,10 @@ function json_out(array $data, int $code = 200): void
     http_response_code($code);
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store');
+    /* GitHub Pages 上的静态镜像要能读歌单（跨域） */
+    header('Access-Control-Allow-Origin: *');
+    header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+    header('Access-Control-Allow-Headers: Content-Type, Accept');
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
 }
@@ -275,7 +289,8 @@ function cover_url(array $t): string
     $f = basename((string)($t['cover'] ?? ''));
     // 文件名每次替换都变，拿它算版本号，避免同秒替换被缓存住
     $v = substr((string)@md5($f), 0, 8);
-    return base_path() . '/?cover=' . rawurlencode((string)($t['id'] ?? '')) . '&v=' . $v;
+    /* 绝对地址：镜像站（GitHub Pages）跨域取封面时相对路径会指到自己域名上 */
+    return wb_abs_url(base_path() . '/?cover=' . rawurlencode((string)($t['id'] ?? '')) . '&v=' . $v);
 }
 
 function base_path(): string
@@ -524,6 +539,309 @@ function process_media(string $src, string $origName): array
     return ['ok' => true, 'track' => $track];
 }
 
+/* =========================================================
+   B 站链接 → 音频入库
+   ---------------------------------------------------------
+   服务器禁用了一切命令执行，所以这里不用 yt-dlp / ffmpeg：
+     pagelist 拿 cid → playurl(fnval=16) 拿 DASH 纯音轨
+     → 音轨本身就是 ftyp+moov 开头的 fMP4（AAC），直接存成 .m4a 就能播
+   只从 B 站自己的 API 取音源地址，并且校验 CDN 域名，杜绝拿用户填的 URL 乱请求。
+   ========================================================= */
+
+/** 统一的 B 站请求头：带 cookie 才不会被 412 拦下 */
+function bili_ua(): string
+{
+    return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+}
+
+/** 拿 buvid3/buvid4，否则 view 接口会 412（海外服务器访问首页也常被拦） */
+function bili_cookie(): string
+{
+    static $c = null;
+    if ($c !== null) return $c;
+    $c = '';
+    $spi = bili_http('https://api.bilibili.com/x/frontend/finger/spi', [], 12);
+    $j = json_decode($spi['body'], true);
+    if (is_array($j) && (int)($j['code'] ?? -1) === 0 && !empty($j['data'])) {
+        $parts = [];
+        if (!empty($j['data']['b_3'])) $parts[] = 'buvid3=' . rawurlencode((string)$j['data']['b_3']);
+        if (!empty($j['data']['b_4'])) $parts[] = 'buvid4=' . rawurlencode((string)$j['data']['b_4']);
+        if ($parts) $c = implode('; ', $parts);
+    }
+    if ($c !== '' || !function_exists('curl_init')) return $c;
+
+    /* SPI 没拿到再退回去抓首页的 Set-Cookie */
+    $jar = [];
+    $ch = curl_init('https://www.bilibili.com/');
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => 15,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_USERAGENT => bili_ua(),
+        CURLOPT_HEADERFUNCTION => function ($ch2, $line) use (&$jar) {
+            if (stripos($line, 'Set-Cookie:') === 0) {
+                $p = explode(';', trim(substr($line, 11)));
+                if (!empty($p[0]) && strpos($p[0], '=') !== false) $jar[] = $p[0];
+            }
+            return strlen($line);
+        },
+    ]);
+    @curl_exec($ch);
+    @curl_close($ch);
+    $c = implode('; ', array_slice($jar, 0, 8));
+    return $c;
+}
+
+/**
+ * 轻量 HTTP：curl 优先，file_get_contents 兜底
+ * @return array{ok:bool,body:string,code:int,effective:string,err:string}
+ */
+function bili_http(string $url, array $headers = [], int $timeout = 25): array
+{
+    $out = ['ok' => false, 'body' => '', 'code' => 0, 'effective' => '', 'err' => ''];
+    $h = array_merge(['User-Agent: ' . bili_ua(), 'Referer: https://www.bilibili.com/', 'Accept: */*'], $headers);
+    $dis = array_map('trim', explode(',', strtolower((string)ini_get('disable_functions'))));
+    if (function_exists('curl_init') && !in_array('curl_init', $dis, true)) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => $timeout,
+            CURLOPT_CONNECTTIMEOUT => 12,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_MAXREDIRS => 4,
+            CURLOPT_HTTPHEADER => $h,
+        ]);
+        $body = curl_exec($ch);
+        $out['code'] = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $out['effective'] = (string)curl_getinfo($ch, CURLINFO_EFFECTIVE_URL);
+        $out['err'] = curl_error($ch);
+        curl_close($ch);
+        if (is_string($body)) $out['body'] = $body;
+        $out['ok'] = $out['code'] >= 200 && $out['code'] < 300 && $out['err'] === '';
+        return $out;
+    }
+    if (ini_get('allow_url_fopen')) {
+        $ctx = stream_context_create(['http' => [
+            'timeout' => $timeout,
+            'header' => implode("\r\n", $h) . "\r\n",
+            'follow_location' => 1,
+            'max_redirects' => 4,
+        ]]);
+        $body = @file_get_contents($url, false, $ctx);
+        if (is_string($body)) {
+            $out['body'] = $body;
+            $out['ok'] = true;
+            $out['code'] = 200;
+        } else {
+            $out['err'] = 'file_get_contents 读取失败';
+        }
+    } else {
+        $out['err'] = '服务器既没有 curl 也关了 allow_url_fopen';
+    }
+    return $out;
+}
+
+/** 带 Range 取一段，写进已打开的文件句柄 */
+function bili_fetch_part(string $url, array $headers, $fh, int $limit, int &$written, array &$resp, int $timeout = 120): array
+{
+    $over = false;
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_TIMEOUT => $timeout,
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_MAXREDIRS => 3,
+        CURLOPT_HTTPHEADER => $headers,
+        CURLOPT_HEADERFUNCTION => function ($ch2, $line) use (&$resp) {
+            if (stripos($line, 'Content-Range:') === 0) $resp[] = trim($line);
+            return strlen($line);
+        },
+        CURLOPT_WRITEFUNCTION => function ($ch2, $data) use ($fh, $limit, &$written, &$over) {
+            $n = strlen($data);
+            if ($written + $n > $limit) { $over = true; return 0; }
+            $written += $n;
+            return @fwrite($fh, $data);
+        },
+    ]);
+    $ok = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $err = curl_error($ch);
+    curl_close($ch);
+    if ($over) return ['ok' => false, 'code' => $code, 'err' => '文件超过 ' . human_size($limit) . '，已中断'];
+    if ($ok === false || $code < 200 || $code >= 300) {
+        return ['ok' => false, 'code' => $code, 'err' => '下载失败（HTTP ' . $code . '）' . ($err !== '' ? '：' . $err : '')];
+    }
+    return ['ok' => true, 'code' => $code];
+}
+
+/**
+ * 下载到文件，带硬上限。
+ * 海外 Akamai 节点对「不带 Range 的完整 GET」直接 403，所以走 DASH 原生的分段取法。
+ */
+function bili_download(string $url, string $dst, int $limit): array
+{
+    $h = ['User-Agent: ' . bili_ua(), 'Referer: https://www.bilibili.com/', 'Accept: */*'];
+    $fh = @fopen($dst, 'wb');
+    if (!$fh) return ['ok' => false, 'err' => '临时文件写不了，检查 uploads 权限'];
+    $dis = array_map('trim', explode(',', strtolower((string)ini_get('disable_functions'))));
+    if (function_exists('curl_init') && !in_array('curl_init', $dis, true)) {
+        $chunk = 2 * 1024 * 1024;
+        $written = 0;
+        $pos = 0;
+        $total = 0;
+        while (true) {
+            $end = $pos + $chunk - 1;
+            $resp = [];
+            $r = bili_fetch_part($url, array_merge($h, ['Range: bytes=' . $pos . '-' . $end]), $fh, $limit, $written, $resp);
+            if (!$r['ok']) {
+                fclose($fh);
+                @unlink($dst);
+                return ['ok' => false, 'err' => $r['err']];
+            }
+            foreach ($resp as $line) {
+                if (preg_match('#bytes\s+\d+-(\d+)/(\d+)#i', $line, $m)) $total = (int)$m[2];
+            }
+            /* 服务器没理 Range，直接给了整段 */
+            if ((int)$r['code'] === 200) break;
+            if ($total > 0 && $written >= $total) break;
+            $got = max(0, min($chunk, $written - $pos));
+            if ($got < $chunk) break;
+            $pos += $got;
+        }
+        fclose($fh);
+        if ($written < 512) { @unlink($dst); return ['ok' => false, 'err' => '下载内容过短（' . $written . ' B）']; }
+        return ['ok' => true, 'size' => $written];
+    }
+    fclose($fh);
+    if (!ini_get('allow_url_fopen')) return ['ok' => false, 'err' => '服务器不支持下载'];
+    /* 没有 curl 时用流式读：file_get_contents 遇到 chunked 会一直等到连接关闭 */
+    $ctx = stream_context_create(['http' => [
+        'timeout' => 60,
+        'header' => implode("\r\n", $h) . "\r\n",
+        'ignore_errors' => true,
+    ]]);
+    $in = @fopen($url, 'rb', false, $ctx);
+    if (!$in) return ['ok' => false, 'err' => '连不上音源（allow_url_fopen 方式）'];
+    $meta = stream_get_meta_data($in);
+    $want = 0;
+    foreach ((array)($meta['wrapper_data'] ?? []) as $ln) {
+        if (stripos($ln, 'Content-Length:') === 0) {
+            $want = (int)trim(substr($ln, 15));
+            break;
+        }
+    }
+    $fh2 = @fopen($dst, 'wb');
+    if (!$fh2) { fclose($in); return ['ok' => false, 'err' => '临时文件写不了']; }
+    $written = 0;
+    $start = time();
+    while (!feof($in)) {
+        if (time() - $start > 240) break;
+        $buf = @fread($in, 65536);
+        if ($buf === false || $buf === '') break;
+        $n = strlen($buf);
+        if ($written + $n > $limit) {
+            fclose($in); fclose($fh2); @unlink($dst);
+            return ['ok' => false, 'err' => '文件超过 ' . human_size($limit) . '，已中断'];
+        }
+        @fwrite($fh2, $buf);
+        $written += $n;
+        /* 有 Content-Length 就读满即停，不等 CDN 慢慢关闭连接 */
+        if ($want > 0 && $written >= $want) break;
+    }
+    fclose($in);
+    fclose($fh2);
+    if ($written < 512) { @unlink($dst); return ['ok' => false, 'err' => '下载失败或内容过短（' . $written . ' B）']; }
+    return ['ok' => true, 'size' => $written];
+}
+
+/** 用户填的东西 → BV 号 / av 号，只认这三种写法 */
+function bili_ref(string $s): array
+{
+    $s = trim($s);
+    if (preg_match('/BV[0-9A-Za-z]{10}/', $s, $m)) return ['bvid' => $m[0], 'aid' => 0];
+    if (preg_match('/\bav(\d{1,15})\b/i', $s, $m)) return ['bvid' => '', 'aid' => (int)$m[1]];
+    if (preg_match('#https?://b23\.tv/[^\s"\'<>]+#i', $s, $m)) {
+        $r = bili_http($m[0], [], 12);
+        $u = (string)($r['effective'] ?? '');
+        if ($u !== '' && preg_match('/BV[0-9A-Za-z]{10}/', $u, $m2)) return ['bvid' => $m2[0], 'aid' => 0];
+        if ($u !== '' && preg_match('/\bav(\d+)/i', $u, $m2)) return ['bvid' => '', 'aid' => (int)$m2[1]];
+    }
+    return [];
+}
+
+/** 解析视频信息 + 最高码率 DASH 音轨 */
+function bili_meta(array $ref, int $pageWanted = 1): array
+{
+    $q = $ref['bvid'] !== '' ? 'bvid=' . rawurlencode($ref['bvid']) : 'aid=' . (int)$ref['aid'];
+    $cookie = bili_cookie();
+    $h = $cookie !== '' ? ['Cookie: ' . $cookie] : [];
+
+    $rp = bili_http('https://api.bilibili.com/x/player/pagelist?' . $q, $h);
+    $jp = json_decode($rp['body'], true);
+    if (!is_array($jp) || (int)($jp['code'] ?? -1) !== 0 || empty($jp['data'])) {
+        return ['err' => '拿不到分 P 列表：' . (string)($jp['message'] ?? '接口没响应')];
+    }
+    $pages = array_values($jp['data']);
+    $page = max(1, min(count($pages), $pageWanted));
+    $cid = (int)($pages[$page - 1]['cid'] ?? 0);
+    if ($cid <= 0) return ['err' => '这个分 P 没有 cid'];
+
+    /* 标题和封面：view 接口拿得到就用，拿不到退回分 P 名 */
+    $title = (string)($pages[$page - 1]['part'] ?? 'B站视频');
+    $cover = '';
+    $rv = bili_http('https://api.bilibili.com/x/web-interface/view?' . $q, $h);
+    $jv = json_decode($rv['body'], true);
+    if (is_array($jv) && (int)($jv['code'] ?? -1) === 0 && !empty($jv['data'])) {
+        $title = (string)($jv['data']['title'] ?? $title);
+        $pic = (string)($jv['data']['pic'] ?? '');
+        if ($pic !== '') $cover = preg_replace('#^http://#i', 'https://', $pic) ?? '';
+    }
+
+    $rq = bili_http('https://api.bilibili.com/x/player/playurl?' . $q . '&cid=' . $cid . '&fnval=16&qn=64&fnver=0&fourk=0', $h, 30);
+    $jq = json_decode($rq['body'], true);
+    if (!is_array($jq) || (int)($jq['code'] ?? -1) !== 0) {
+        $why = (string)($jq['message'] ?? '接口没响应');
+        if (strpos($why, '大会员') !== false || strpos($why, '登录') !== false) $why .= '（这个视频的音源可能需要登录/大会员）';
+        return ['err' => '拿不到音源：' . $why];
+    }
+    $dash = (array)($jq['data']['dash'] ?? []);
+    $audios = array_values((array)($dash['audio'] ?? []));
+    if (!$audios) {
+        return ['err' => '这个视频没有独立的 DASH 音轨（可能是老格式），暂时解析不了'];
+    }
+    usort($audios, function ($a, $b) {
+        return (int)($b['bandwidth'] ?? 0) <=> (int)($a['bandwidth'] ?? 0);
+    });
+    $pick = $audios[0];
+    $url = (string)($pick['baseUrl'] ?? '');
+    $host = strtolower((string)parse_url($url, PHP_URL_HOST));
+    $path = (string)parse_url($url, PHP_URL_PATH);
+    /* 只放行 B 站自家 CDN；海外节点会落到 akamaized.net，一并算进来。
+       音源地址来自官方 playurl，不接受用户自己填的 URL，杜绝 SSRF。 */
+    $cdnOK = preg_match('/(^|\.)(bilivideo\.(com|cn)|biliapi\.net|bilibili\.(com|cn)|akamaized\.net|akamaihd\.net)$/i', $host);
+    $pathOK = strpos($path, '/upgcxcode/') !== false || preg_match('/\.(m4s|mp4|m4a)$/i', $path);
+    if ($url === '' || !$cdnOK || !$pathOK) {
+        return ['err' => '音源域名不在白名单（' . ($host !== '' ? $host : '空') . '），已拒绝'];
+    }
+    $dur = (float)($dash['duration'] ?? ($pages[$page - 1]['duration'] ?? 0));
+    $bw = (int)($pick['bandwidth'] ?? 0);
+
+    return [
+        'ok' => true,
+        'bvid' => (string)($jv['data']['bvid'] ?? ($ref['bvid'] ?? '')),
+        'aid' => (int)($jv['data']['aid'] ?? ($ref['aid'] ?? 0)),
+        'title' => mb_substr($title, 0, 80),
+        'cover' => $cover,
+        'page' => $page,
+        'pages' => count($pages),
+        'cid' => $cid,
+        'dur' => $dur,
+        'url' => $url,
+        'kbps' => (int)round($bw / 1000),
+        'size_est' => (int)round($bw / 8 * $dur),
+    ];
+}
+
 /** 清掉 24 小时前没合并完的分片 */
 function gc_tmp(): void
 {
@@ -624,7 +942,7 @@ if ($api === 'list' || $act === 'list') {
             'src'    => (string)($t['src'] ?? ''),
             'mime'   => (string)($t['mime'] ?? ''),
             'cover'  => cover_url($t),
-            'url'    => base_path() . '/?get=' . rawurlencode((string)$t['id']),
+            'url'    => wb_abs_url(base_path() . '/?get=' . rawurlencode((string)$t['id'])),
         ];
     }
     $bytes = 0;
@@ -753,8 +1071,119 @@ if ($act === 'logout') {
 }
 
 // ---- 以下都需要登录 ----
-if (in_array($act, ['upload', 'chunk', 'merge', 'cstatus', 'save', 'move', 'del', 'dur', 'reorder', 'cover', 'coverdel', 'settings'], true)) {
+if (in_array($act, ['upload', 'chunk', 'merge', 'cstatus', 'save', 'move', 'del', 'dur', 'reorder', 'cover', 'coverdel', 'settings', 'bili'], true)) {
     require_login();
+}
+
+/* ---- B 站链接：解析 → 下载 DASH 音轨 → 入库（一步完成） ---- */
+if ($act === 'bili') {
+    @set_time_limit(0);
+    $link = trim((string)($_POST['link'] ?? ''));
+    $mode = (string)($_POST['mode'] ?? 'import');
+    $pageWanted = max(1, min(99, (int)($_POST['page'] ?? 1)));
+    if ($link === '') json_out(['ok' => false, 'msg' => '先粘贴一个 B 站视频链接'], 400);
+
+    $ref = bili_ref($link);
+    if (!$ref) json_out(['ok' => false, 'msg' => '没认出这个链接。支持 BV 号、av 号、b23.tv 短链和完整视频地址'], 400);
+
+    $meta = bili_meta($ref, $pageWanted);
+    if (!empty($meta['err'])) json_out(['ok' => false, 'msg' => (string)$meta['err']], 502);
+    if ($mode === 'parse') {
+        json_out(['ok' => true, 'meta' => $meta, 'msg' => '解析成功，还没下载']);
+    }
+
+    /* 同一分 P 不重复入库 */
+    $bvid = (string)($meta['bvid'] ?? '');
+    foreach (data_load()['tracks'] as $old) {
+        $ob = (string)($old['bili'] ?? '');
+        if ($ob !== '' && $ob === $bvid && (int)($old['page'] ?? 1) === (int)$meta['page']) {
+            json_out(['ok' => false, 'msg' => '这一 P 已经在库里了：' . (string)($old['title'] ?? ''), 'exists' => true], 409);
+        }
+    }
+
+    $id = rid(12);
+    $tmp = TMP_DIR . '/bili-' . $id . '.part';
+    $dl = bili_download((string)$meta['url'], $tmp, MAX_TRACK_BYTES);
+    if (!$dl['ok']) {
+        @unlink($tmp);
+        json_out(['ok' => false, 'msg' => (string)($dl['err'] ?? '下载失败')], 502);
+    }
+    $size = (int)($dl['size'] ?? 0);
+    $fh = @fopen($tmp, 'rb');
+    $head = $fh ? (string)@fread($fh, 32) : '';
+    if ($fh) fclose($fh);
+    /* B 站 DASH 音轨头就是 ftyp + moov，不是这个就别往库里塞 */
+    if ($size < 65536 || substr($head, 4, 4) !== 'ftyp') {
+        @unlink($tmp);
+        json_out(['ok' => false, 'msg' => '下载到的不是有效音频流（只有 ' . human_size($size) . '），已丢弃'], 502);
+    }
+    $store = $id . '.bin';
+    if (!@rename($tmp, UP_DIR . '/' . $store)) {
+        @copy($tmp, UP_DIR . '/' . $store) || @unlink(UP_DIR . '/' . $store);
+        @unlink($tmp);
+        if (!is_file(UP_DIR . '/' . $store)) json_out(['ok' => false, 'msg' => '写入 uploads 失败'], 500);
+    }
+    @chmod(UP_DIR . '/' . $store, 0644);
+
+    /* 顺手把视频封面搬成曲目封面；拿不到就算了，播放器有渐变兜底 */
+    $coverOk = false;
+    $coverUrl = (string)($meta['cover'] ?? '');
+    if ($coverUrl !== '' && preg_match('#^https://([\w.-]+\.)?(hdslb\.com|bilivideo\.com|bilivideo\.cn|akamaized\.net|akamaihd\.net|bilibili\.com)/#i', $coverUrl)) {
+        $cfile = COVER_DIR . '/' . $id . '.jpg';
+        $cr = bili_download($coverUrl, $cfile, MAX_COVER_BYTES);
+        if ($cr['ok']) {
+            $ch = @fopen($cfile, 'rb');
+            $ct = $ch ? (string)@fread($ch, 16) : '';
+            if ($ch) fclose($ch);
+            if (strpos($ct, "\xFF\xD8") === 0 || substr($ct, 8, 4) === 'WEBP') {
+                @chmod($cfile, 0644);
+                $coverOk = true;
+            } else {
+                @unlink($cfile);
+            }
+        } else {
+            @unlink($cfile);
+        }
+    }
+
+    $track = [
+        'id' => $id,
+        'file' => $store,
+        'title' => (string)$meta['title'],
+        'artist' => '',
+        'note' => 'B 站音轨 · ' . $bvid,
+        'tags' => ['B站'],
+        'dur' => round((float)$meta['dur'], 1),
+        'size' => $size,
+        'mime' => 'audio/mp4',
+        'added' => time(),
+        'codec' => 'AAC',
+        'sr' => 44100,
+        'ch' => 2,
+        'kbps' => (int)$meta['kbps'],
+        'lossless' => false,
+        'bili' => $bvid,
+        'page' => (int)$meta['page'],
+        'src' => 'https://www.bilibili.com/video/' . $bvid,
+    ];
+    if ($coverOk) {
+        $track['cover'] = $id . '.jpg';
+        $track['cover_at'] = time();
+    }
+    data_tx(function (array &$d) use ($track) {
+        $d['tracks'][] = $track;
+        return true;
+    });
+    gc_tmp();
+    json_out([
+        'ok' => true,
+        'track' => $track,
+        'cover' => $coverOk,
+        'msg' => '已下载入库',
+        'multi' => (int)$meta['pages'] > 1
+            ? '这个视频有 ' . (int)$meta['pages'] . ' 个分 P，已取第 ' . (int)$meta['page'] . ' 个'
+            : '',
+    ]);
 }
 
 // ---- 上传（小文件直传） ----
@@ -1473,6 +1902,45 @@ textarea.input{
   .set-grid{grid-template-columns:1fr}
   .set-state{display:none}
 }
+
+/* ---------- B 站导入 ---------- */
+.card.bili{margin-bottom:16px}
+.bili-h{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.bili-ico{
+  width:38px;height:38px;border-radius:11px;flex:none;display:grid;place-items:center;color:#fff;
+  background:linear-gradient(150deg,#fb7299,#ff9db4);
+  box-shadow:0 4px 12px rgba(251,114,153,.25);
+}
+.bili-ico svg{width:20px;height:20px}
+.bili-t{min-width:0;flex:1}
+.bili-t h2{margin:0;font-size:15px;font-weight:650}
+.bili-t p{margin:3px 0 0;font-size:11.8px;color:var(--text3);line-height:1.5}
+.bili-tag{
+  font-size:10.5px;color:var(--brand);background:rgba(63,107,91,.08);
+  border:1px solid rgba(63,107,91,.16);border-radius:99px;padding:5px 9px;white-space:nowrap;
+}
+.bili-form{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bili-form .input{flex:1;min-width:240px}
+.bili-page{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text3)}
+.bili-page .input{width:64px;min-width:64px;flex:none;text-align:center}
+.bili-tip{
+  margin:12px 0 0;padding-top:9px;border-top:1px dashed var(--line);
+  font-size:11.2px;line-height:1.7;color:var(--text3);
+}
+.bili-result{
+  margin-top:12px;padding:11px 13px;border-radius:11px;
+  background:#f4f8f6;border:1px solid rgba(63,107,91,.18);
+}
+.bili-result.bad{background:#fff5f5;border-color:rgba(200,60,60,.22)}
+.bili-r-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bili-r-head b{font-size:13px}
+.bili-r-head span{font-size:11px;color:var(--brand)}
+.bili-result.bad .bili-r-head span{color:#b33838}
+.bili-result p{margin:5px 0 0;font-size:11.5px;line-height:1.65;color:var(--text3)}
+@media(max-width:720px){
+  .bili-tag{display:none}
+  .bili-form .input{min-width:100%}
+}
 </style>
 </head>
 <body>
@@ -1623,6 +2091,33 @@ textarea.input{
         <span class="set-tip">保存后公开页、结构化数据、播放器同步更新</span>
       </div>
     </div>
+  </section>
+
+  <section class="card bili" id="biliCard">
+    <div class="bili-h">
+      <div class="bili-ico">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2.5" y="6.5" width="19" height="13" rx="3"/><path d="m7 2.5 3 3M17 2.5l-3 3"/>
+          <path d="M10.5 10.2v4.2l3.6-2.1z"/>
+        </svg>
+      </div>
+      <div class="bili-t">
+        <h2>从 bilibili 导入音频</h2>
+        <p>粘贴视频链接，服务器自动取最高码率音轨存进来 —— 只有声音，没有画面，不二次压缩</p>
+      </div>
+      <span class="bili-tag">B 站音轨直取</span>
+    </div>
+    <div class="bili-form">
+      <input class="input" id="biliLink" type="text" placeholder="https://www.bilibili.com/video/BV… ／ BV号 ／ av号 ／ b23.tv 短链" autocomplete="off" spellcheck="false">
+      <label class="bili-page">分 P <input class="input" id="biliPage" type="number" min="1" max="99" value="1"></label>
+      <button class="btn btn-primary" id="biliBtn" type="button">解析并下载</button>
+      <button class="btn btn-sm" id="biliPreview" type="button">只看解析</button>
+    </div>
+    <div class="bili-result" id="biliResult" hidden>
+      <div class="bili-r-head"><b id="biliRT"></b><span id="biliRM"></span></div>
+      <p id="biliRD"></p>
+    </div>
+    <p class="bili-tip">不需要登录、不需要 ffmpeg。10 分钟内的视频通常几秒完成；超长视频受服务器单次执行时长限制。会员限定 / 要登录才能看的音源取不到，会明确报错。重复导入同一分 P 会被拦下。</p>
   </section>
 
   <section class="card up" id="drop">
@@ -1790,6 +2285,70 @@ textarea.input{
     return fetch('?act=' + act, { method: 'POST', body: fd, headers: { 'X-CSRF': CSRF }, credentials: 'same-origin' })
       .then(function(r){ return r.json().catch(function(){ return { ok: false, msg: '返回异常（HTTP ' + r.status + '）' }; }); });
   }
+
+  /* ---------- B 站链接导入 ---------- */
+  var biliBtn = $('biliBtn'), biliPreviewBtn = $('biliPreview'),
+      biliResult = $('biliResult'), biliRT = $('biliRT'),
+      biliRM = $('biliRM'), biliRD = $('biliRD');
+
+  function biliSize(b){
+    b = +b || 0;
+    if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
+    if (b >= 1024) return Math.round(b / 1024) + ' KB';
+    return b + ' B';
+  }
+  function biliShow(title, meta, desc, bad){
+    biliResult.hidden = false;
+    biliResult.className = 'bili-result' + (bad ? ' bad' : '');
+    biliRT.textContent = title || '';
+    biliRM.textContent = meta || '';
+    biliRD.textContent = desc || '';
+  }
+  function biliRun(mode){
+    var link = $('biliLink').value.trim();
+    if (!link) { toast('先粘贴一个 B 站链接', true); return; }
+    var page = Math.max(1, Math.min(99, parseInt($('biliPage').value, 10) || 1));
+    biliBtn.disabled = true;
+    biliPreviewBtn.disabled = true;
+    biliBtn.textContent = mode === 'parse' ? '解析中…' : '下载中…';
+    biliShow(mode === 'parse' ? '正在解析…' : '正在从 B 站拉取音轨…', '',
+      '别关页面，下载完会自动入库并刷新列表');
+    post('bili', { link: link, mode: mode, page: page })
+      .then(function(j){
+        if (!j || !j.ok) {
+          biliShow('没成功', (j && j.msg) || '解析失败',
+            '换个链接试试；会员 / 登录限定的音源这里取不到', true);
+          toast((j && j.msg) || '解析失败', true);
+          return;
+        }
+        if (mode === 'parse') {
+          var m = j.meta || {};
+          biliShow(m.title || '解析成功',
+            (m.pages > 1 ? '第 ' + m.page + ' / ' + m.pages + ' 个分 P · ' : '') +
+              (m.kbps || 0) + ' kbps · 约 ' + biliSize(m.size_est),
+            '视频时长约 ' + Math.round((m.dur || 0) / 60) + ' 分钟。点「解析并下载」就会把音轨存进库');
+          return;
+        }
+        var t = j.track || {};
+        biliShow('已入库：' + (t.title || ''), j.msg || '',
+          (j.multi ? j.multi + ' · ' : '') + '刷新后右下角播放器就能看到');
+        toast('已加入音乐库');
+        setTimeout(function(){ location.reload(); }, 1800);
+      })
+      .catch(function(){
+        biliShow('网络异常', '', '请求没回来，重试一次', true);
+      })
+      .then(function(){
+        biliBtn.disabled = false;
+        biliPreviewBtn.disabled = false;
+        biliBtn.textContent = '解析并下载';
+      });
+  }
+  biliBtn.addEventListener('click', function(){ biliRun('import'); });
+  biliPreviewBtn.addEventListener('click', function(){ biliRun('parse'); });
+  $('biliLink').addEventListener('keydown', function(e){
+    if (e.key === 'Enter') { e.preventDefault(); biliRun('import'); }
+  });
 
   /* ---------- 试听 ---------- */
   var preview = $('preview');

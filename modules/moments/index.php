@@ -835,8 +835,8 @@ document.addEventListener('keydown', function(e){ if(e.key === 'Escape') closeLb
 </footer>
 
 <!-- 全站音乐播放器 -->
-<link rel="stylesheet" href="/music/player.css?v=6">
-<script src="/music/player.js?v=6" defer></script>
+<link rel="stylesheet" href="/music/player.css?v=9">
+<script src="/music/player.js?v=10" defer></script>
 </body>
 </html>
 <?php

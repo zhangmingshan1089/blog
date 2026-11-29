@@ -387,6 +387,71 @@ html[data-style="paper"] .mu-dev-i.on{background:rgba(63,107,91,.14)}
 .mu-sheet-a button:hover{color:var(--mu-text)}
 .mu-sheet-a button:active{transform:scale(.98)}
 
+/* ---------------- 定时关闭 ---------------- */
+.mu-tg{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+.mu-tg button{
+  height:31px;border-radius:9px;font-size:11.8px;color:var(--mu-text2);
+  background:var(--mu-weak);
+  box-shadow:inset 0 0 0 1px rgba(127,127,127,.12);
+  font-variant-numeric:tabular-nums;
+  transition:background .18s,color .18s,transform .16s,box-shadow .18s;
+}
+.mu-tg button:hover{color:var(--mu-text)}
+.mu-tg button:active{transform:scale(.97)}
+.mu-tg button.on{
+  background:var(--mu-brand);color:var(--mu-weak);font-weight:600;
+  box-shadow:0 2px 8px rgba(47,111,237,.22);
+}
+.mu-tg button:focus-visible{outline:0;box-shadow:0 0 0 3px rgba(63,107,91,.22)}
+
+.mu-tleft{
+  display:flex;align-items:center;gap:8px;
+  margin-top:10px;font-size:10.8px;color:var(--mu-text3);
+  font-variant-numeric:tabular-nums;
+}
+.mu-tleft b{font-size:12px;color:var(--mu-text);font-weight:600}
+.mu-tbar{
+  flex:1;height:3px;border-radius:99px;background:var(--mu-weak);
+  overflow:hidden;box-shadow:inset 0 0 0 1px rgba(127,127,127,.1);
+}
+.mu-tbar u{
+  display:block;height:100%;width:0;border-radius:99px;
+  background:linear-gradient(90deg,var(--mu-brand),#7aa8ff);
+  transition:width .9s linear;
+}
+.mu-tcancel{
+  width:100%;height:30px;margin-top:8px;border-radius:9px;
+  font-size:11.5px;color:var(--mu-text3);
+  box-shadow:inset 0 0 0 1px rgba(127,127,127,.18);
+  transition:color .16s,background .16s,box-shadow .16s;
+}
+.mu-tcancel:hover{color:#c0392b;background:rgba(192,57,43,.07);box-shadow:inset 0 0 0 1px rgba(192,57,43,.24)}
+html[data-theme="dark"] .mu-tcancel:hover{color:#ff9b8f;background:rgba(255,120,100,.1)}
+.mu-tcancel:focus-visible{outline:0;box-shadow:0 0 0 3px rgba(63,107,91,.22)}
+
+/* [hidden] 要压过 display:flex/grid，否则空徽标会留一个蓝点 */
+.mu-tleft[hidden],.mu-tbadge[hidden],.mu-tcancel[hidden]{display:none!important}
+
+/* 悬浮球上的剩余分钟徽标 */
+.mu-tbadge{
+  position:absolute;top:-2px;right:-2px;min-width:17px;height:17px;
+  padding:0 4px;border-radius:99px;
+  display:grid;place-items:center;
+  background:var(--mu-brand);color:#fff;
+  font-size:9.5px;font-weight:700;line-height:1;
+  font-variant-numeric:tabular-nums;letter-spacing:-.02em;
+  box-shadow:0 0 0 2px #fff;
+  pointer-events:none;
+}
+html[data-theme="dark"] .mu-tbadge{box-shadow:0 0 0 2px #232320}
+html[data-style="tech"][data-theme="dark"] .mu-tbadge{box-shadow:0 0 0 2px #161e29}
+
+/* 换页续播被浏览器拦下：呼吸一下，提示点任意处 */
+.mu.is-resume .mu-fab::after{
+  content:'';position:absolute;inset:-4px;border-radius:50%;
+  animation:mu-breath 2.2s ease-out infinite;pointer-events:none;
+}
+
 /* 备注 */
 .mu-note{
   margin:0 16px;padding:0 0 0 11px;
@@ -501,7 +566,10 @@ html[data-style="paper"] .mu-dev-i.on{background:rgba(63,107,91,.14)}
   .mu-scrim{
     position:fixed;inset:0;background:rgba(12,22,40,.34);
     opacity:0;pointer-events:none;transition:opacity .26s ease;
-    z-index:-1;backdrop-filter:blur(1.5px);-webkit-backdrop-filter:blur(1.5px);
+    /* 原来这里是 blur(1.5px)：1.5px 的模糊压在 34% 的深色遮罩上根本看不出来，
+       但它是一整屏的 fixed 图层，抽屉每次淡入都要全屏重采样一遍。直接去掉，
+       观感不变，抽屉展开/收起明显跟手。 */
+    z-index:-1;
   }
   .mu.is-open .mu-scrim{opacity:1;pointer-events:auto}
   /* 抽屉展开时按钮会压住列表，收起来 */
