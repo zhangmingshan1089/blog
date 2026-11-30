@@ -707,11 +707,13 @@ html[data-theme="dark"] .post-content pre{background:#0F0F0D;border-color:#2C2C2
   .wrap,.topbar-inner,.hero-in,.hub,.recent,.facts{padding-left:18px;padding-right:18px}
 
   .brand-tail{display:none}
-  .brand-mark{font-size:14px}
-  .nav-toggle{display:inline-flex;margin-left:0}
-  .home-fab{display:inline-flex;width:30px;height:30px;margin-left:0}
-  .style-btn{margin-left:auto}
-  .theme-btn{margin-left:6px}
+  .brand-mark{font-size:15px}
+  /* 触摸目标 ≥40px（原 30px 太容易误触）；图标本身不放大，只加命中区 */
+  .nav-toggle{display:inline-flex;margin-left:0;width:40px;height:40px}
+  .home-fab{display:inline-flex;width:40px;height:40px;margin-left:0}
+  .style-btn{margin-left:auto;width:40px;height:40px}
+  .theme-btn{margin-left:4px;width:40px;height:40px}
+  .topbar-inner{gap:2px}
   .nav{
     position:fixed;left:0;right:0;bottom:0;top:auto;z-index:66;
     flex-direction:column;align-items:stretch;gap:0;margin:0;
@@ -721,10 +723,25 @@ html[data-theme="dark"] .post-content pre{background:#0F0F0D;border-color:#2C2C2
     box-shadow:0 -8px 40px rgba(0,0,0,.12);max-height:76vh;overflow:auto;
   }
   .nav.open{transform:translateY(0)}
-  .nav::before{content:'菜单';font-size:10px;letter-spacing:.24em;color:var(--ink-3);padding:8px 0 10px;text-align:center}
-  .nav a{font-size:15px;padding:13px 4px;border-bottom:1px solid var(--rule);text-align:left}
+  .nav::before{content:'菜单';font-size:11px;letter-spacing:.24em;color:var(--ink-3);padding:10px 0 12px;text-align:center}
+  /* 抽屉是白底 var(--paper)，必须压过顶栏那条 .topbar .nav a 白字规则，
+     否则 tech 浅色模式下菜单项白底白字看不见 */
+  .nav a,
+  html[data-style="tech"] .nav a,
+  html[data-style="tech"][data-theme="light"] .topbar .nav a{
+    color:var(--ink-2);font-size:16px;line-height:1.4;
+    padding:15px 6px;border-bottom:1px solid var(--rule);text-align:left;
+    border-radius:0;background:transparent;
+  }
+  html[data-style="tech"][data-theme="light"] .topbar .nav a:hover,
+  html[data-style="tech"] .nav a:hover{color:var(--ink);background:transparent}
+  .nav a.active,
+  html[data-style="tech"] .nav a.active,
+  html[data-style="tech"][data-theme="light"] .topbar .nav a.active{
+    color:var(--accent);background:transparent;font-weight:600;
+  }
   .nav a::after{display:none}
-  .nav a.active::before{content:'·';color:var(--accent);margin-right:6px}
+  .nav a.active::before{content:'·';color:var(--accent);margin-right:8px}
   .nav a.nav-home{display:none}
   .nav a:last-child{border-bottom:0}
   .nav-scrim{
@@ -775,9 +792,20 @@ html[data-theme="dark"] .post-content pre{background:#0F0F0D;border-color:#2C2C2
 
 }
 
+/* 移动端可读性：辅助文字最小 12px，避免 10~11px 在手机上糊成一片 */
+@media(max-width:767px){
+  .brand-tail,.sec-en,.en,.kicker,.ar-month-t,.drive-kicker,.eyebrow,
+  .r-tag,.r-meta,.ar-date,.footer-note,.footer-note a,
+  .mu-sheet-f,.mu-sheet-s,.mu-dev-empty,.mu-time,
+  .style-btn,.theme-btn{font-size:12px}
+  .r-title,.ar-title{line-height:1.55}
+  .post-content{font-size:16px;line-height:1.9}
+  .post-content p{margin:0 0 1.15em}
+}
+
 @media(max-width:380px){
   .hero-title{font-size:26px}
-  .brand-mark{font-size:13px}
+  .brand-mark{font-size:14px}
 }
 
 @media(prefers-reduced-motion:reduce){
@@ -1065,8 +1093,8 @@ html[data-style="tech"] .hero-paper{display:none}
   /* 移动端抽屉的「首页」恢复显示 */
   .nav a.nav-home{display:flex;align-items:center;gap:7px}
   html[data-style="tech"] .nav a.nav-home{display:flex;align-items:center;gap:7px}
-  html[data-style="tech"] .home-fab{display:inline-flex;width:30px;height:30px;margin-left:0}
-  html[data-style="tech"] .style-btn,html[data-style="tech"] .write-btn,html[data-style="tech"] .theme-btn{width:30px;height:30px}
+  html[data-style="tech"] .home-fab{display:inline-flex;width:40px;height:40px;margin-left:0}
+  html[data-style="tech"] .style-btn,html[data-style="tech"] .write-btn,html[data-style="tech"] .theme-btn{width:40px;height:40px}
 }
 @media(max-width:400px){
   html[data-style="tech"] .brand-tail{display:none}
@@ -1668,3 +1696,42 @@ html[data-style="tech"][data-theme="light"] .topbar .nav-toggle:hover{
 html[data-style="butterfly"] .r-cover{display:block}
 html[data-style="butterfly"] .r-cover.gen{display:flex}
 html[data-style="butterfly"] .r-extra{display:block}
+
+/* =========================================================
+   滚动期性能：模糊半径降级
+   ---------------------------------------------------------
+   backdrop-filter 的采样开销跟模糊半径成正比，而 fixed 顶栏在滚动时
+   每一个合成帧都要对整条顶栏下面那块像素重新采样一次 —— 这是手机上
+   "滚动发飘"的主要原因。
+   手一滚就把半径从 18~22px 压到 5px，停止 160ms 自动恢复。
+   只降半径、不动配色，静止时与原来像素级一致，滚动中也不会出现
+   "底色突然变实"的跳变。纸质风格本来就是 90% 实色，几乎看不出差别。
+   ========================================================= */
+html.is-scrolling .topbar{
+  -webkit-backdrop-filter:blur(5px) saturate(150%)!important;
+  backdrop-filter:blur(5px) saturate(150%)!important;
+}
+
+/* 滚动条拖拽/惯性滚动时，让浏览器别为顶栏单独开一个大图层 */
+html.is-scrolling .topbar,
+html.is-scrolling .mu-fab,
+html.is-scrolling .mu-panel{will-change:auto}
+
+/* =========================================================
+   移动端抽屉可读性修复（v25）
+   ---------------------------------------------------------
+   底栏抽屉 .nav 在 DOM 里是 .topbar 的后代，tech 浅色那条
+   ".topbar .nav a{color:rgba(255,255,255,.88)}" 会误伤到抽屉，
+   而抽屉是白底 var(--paper) —— 菜单项白底白字看不见。
+   用 body.nav-open（仅抽屉展开时）限定，避免误改顶栏白色导航。
+   ========================================================= */
+@media(max-width:767px){
+  body.nav-open .topbar .nav a,
+  body.nav-open .topbar .nav a.active,
+  body.nav-open .topbar .nav a:hover{
+    color:var(--ink-2)!important;
+    background:transparent!important;
+  }
+  body.nav-open .topbar .nav a.active{color:var(--accent)!important}
+  body.nav-open .topbar .nav a:hover{color:var(--ink)!important}
+}

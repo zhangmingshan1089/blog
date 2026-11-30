@@ -4,7 +4,7 @@
    页面上下文 / 导航状态
    ============================================================ */
 $isHome   = $this->is('index');
-$cssVer   = '22';            // 破缓存版本号：改样式后 +1
+$cssVer   = '24';            // 破缓存版本号：改样式后 +1
 $wbOpt    = $this->options;
 $wbBase   = rtrim((string)$wbOpt->siteUrl, '/');
 $siteName = trim((string)$wbOpt->title);

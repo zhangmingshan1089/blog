@@ -237,6 +237,7 @@
   var t = document.getElementById('navToggle'), n = document.getElementById('nav');
   var scrim = document.getElementById('navScrim');
   var lastFocus = null;
+  var scrollY = 0;
 
   function setNav(open){
     if (!n || !t) return;
@@ -245,8 +246,32 @@
     t.setAttribute('aria-label', open ? '收起菜单' : '展开菜单');
     document.body.classList.toggle('nav-open', open);
     if (scrim) { scrim.hidden = !open; scrim.classList.toggle('on', open); }
-    if (open) { lastFocus = document.activeElement; var a = n.querySelector('a'); if (a) a.focus(); }
-    else if (lastFocus && lastFocus.focus) { lastFocus.focus(); }
+    /* 抽屉打开时锁住背景滚动，防止手指在遮罩上滑动把底层页面滚走。
+       position:fixed + top 补偿，关闭后还原滚动位置，视觉零跳动。 */
+    if (open) {
+      scrollY = window.pageYOffset || docEl.scrollTop || 0;
+      document.body.style.position = 'fixed';
+      document.body.style.top = (-scrollY) + 'px';
+      document.body.style.left = '0';
+      document.body.style.right = '0';
+      document.body.style.width = '100%';
+    } else {
+      document.body.style.position = '';
+      document.body.style.top = '';
+      document.body.style.left = '';
+      document.body.style.right = '';
+      document.body.style.width = '';
+      window.scrollTo(0, scrollY);
+    }
+    if (open) {
+      lastFocus = document.activeElement;
+      var a = n.querySelector('a');
+      /* preventScroll：否则抽屉一打开，浏览器把首个链接滚入视口会改掉
+         上面记录的 scrollY，关闭还原时就差十几像素 */
+      if (a) a.focus({ preventScroll: true });
+    } else if (lastFocus && lastFocus.focus) {
+      lastFocus.focus({ preventScroll: true });
+    }
   }
   if (t && n) {
     t.addEventListener('click', function(e){ e.stopPropagation(); setNav(!n.classList.contains('open')); });
