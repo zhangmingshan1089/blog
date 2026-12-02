@@ -37,7 +37,7 @@ function wb_cache_key(): string
 function wb_cache_skip(): bool
 {
     $path = parse_url((string)($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH) ?: '/';
-    if (preg_match('#^/(admin|action|install|publish|drive|moments|timeline|music|danmaku|usr|api|feed)#i', $path)) return true;
+    if (preg_match('#^/(admin|action|install|publish|drive|moments|timeline|music|danmaku|usr|api|feed|glossary)#i', $path)) return true;
     foreach ($_COOKIE as $k => $v) {
         $k = (string)$k;
         if (substr($k, -13) === '__typecho_uid') return true;       // 站主登录态

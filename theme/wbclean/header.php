@@ -4,7 +4,7 @@
    页面上下文 / 导航状态
    ============================================================ */
 $isHome   = $this->is('index');
-$cssVer   = '24';            // 破缓存版本号：改样式后 +1
+$cssVer   = '25';            // 破缓存版本号：改样式后 +1
 $wbOpt    = $this->options;
 $wbBase   = rtrim((string)$wbOpt->siteUrl, '/');
 $siteName = trim((string)$wbOpt->title);
@@ -26,6 +26,7 @@ $navOn = [
     'drive'     => strpos($wbPath, '/drive') === 0,
     'music'     => strpos($wbPath, '/music') === 0,
     'timeline'  => strpos($wbPath, '/timeline') === 0,
+    'glossary'  => strpos($wbPath, '/glossary') === 0,
     'links'     => ($slugNow === 'links'),
     'about'     => ($slugNow === 'about'),
     'guestbook' => ($slugNow === 'guestbook'),
@@ -107,6 +108,16 @@ $heroS = trim((string)($this->options->heroSub ?? ''));
 if ($heroS === '' || in_array($heroS, ['把想留住的，都留在这里', '写在自己的地方'], true)) {
     $heroS = '记录、存档与分享 —— 挑一个入口开始吧。';
 }
+
+/* 头像 data URI：默认头像只在两套首屏里用到，且是同一张 176.webp。
+   以前两处各读一次文件、各 base64 一次；现在只算一次复用，省一次磁盘读 + 一份编码 CPU。
+   自定义头像（外链）不走内联，原样返回 URL。 */
+$__av176 = wbclean_avatar();
+$__av176File = __DIR__ . '/assets/avatar-176.webp';
+if (strpos($__av176, 'assets/avatar') !== false && is_readable($__av176File)) {
+    $__av176 = 'data:image/webp;base64,' . base64_encode((string)file_get_contents($__av176File));
+}
+
 ob_start();   // 整页缓冲：footer 结尾统一落盘做页面缓存
 ?><!DOCTYPE html>
 <html lang="zh-CN" data-style="tech" data-theme="light">
@@ -274,6 +285,7 @@ ob_start();   // 整页缓冲：footer 结尾统一落盘做页面缓存
             <a href="<?php echo htmlspecialchars($wbBase, ENT_QUOTES); ?>/moments/" class="<?php echo $navOn['moments'] ? 'active' : ''; ?>"><?php _e('朋友圈'); ?></a>
             <a href="<?php echo htmlspecialchars($wbBase, ENT_QUOTES); ?>/drive/" class="<?php echo $navOn['drive'] ? 'active' : ''; ?>"><?php _e('云盘'); ?></a>
             <a href="<?php echo htmlspecialchars($wbBase, ENT_QUOTES); ?>/music/" class="<?php echo $navOn['music'] ? 'active' : ''; ?>"><?php _e('音乐'); ?></a>
+            <a href="<?php echo htmlspecialchars($wbBase, ENT_QUOTES); ?>/glossary/" class="<?php echo $navOn['glossary'] ? 'active' : ''; ?>"><?php _e('黑客松黑话'); ?></a>
             <a href="<?php echo htmlspecialchars($wbBase, ENT_QUOTES); ?>/index.php/links.html" class="<?php echo $navOn['links'] ? 'active' : ''; ?>"><?php _e('友链'); ?></a>
             <a href="<?php echo htmlspecialchars($wbBase, ENT_QUOTES); ?>/index.php/about.html" class="<?php echo $navOn['about'] ? 'active' : ''; ?>"><?php _e('关于'); ?></a>
             <a href="<?php echo htmlspecialchars($wbBase, ENT_QUOTES); ?>/index.php/guestbook.html" class="<?php echo $navOn['guestbook'] ? 'active' : ''; ?>"><?php _e('留言'); ?></a>
@@ -311,22 +323,15 @@ ob_start();   // 整页缓冲：footer 结尾统一落盘做页面缓存
         <?php if (!$bgData['custom']): ?>
         <picture>
             <source type="image/webp" srcset="<?php echo htmlspecialchars($bgData['srcset'], ENT_QUOTES); ?>" sizes="100vw">
-            <img src="<?php echo htmlspecialchars($bgData['src'], ENT_QUOTES); ?>" alt="" fetchpriority="high" decoding="async">
+            <img src="<?php echo htmlspecialchars($bgData['src'], ENT_QUOTES); ?>" alt="" loading="lazy" fetchpriority="low" decoding="async">
         </picture>
         <?php else: ?>
-        <img src="<?php echo htmlspecialchars($bgData['src'], ENT_QUOTES); ?>" alt="" fetchpriority="high" decoding="async">
+        <img src="<?php echo htmlspecialchars($bgData['src'], ENT_QUOTES); ?>" alt="" loading="lazy" fetchpriority="low" decoding="async">
         <?php endif; ?>
     </div>
 
     <div class="bf-banner-in">
-        <?php
-        $__bfAv = wbclean_avatar();
-        $__bfF  = __DIR__ . '/assets/avatar-176.webp';
-        if (strpos($__bfAv, 'assets/avatar') !== false && is_readable($__bfF)) {
-            $__bfAv = 'data:image/webp;base64,' . base64_encode((string)file_get_contents($__bfF));
-        }
-        ?>
-        <img class="bf-banner-avatar" src="<?php echo htmlspecialchars($__bfAv, ENT_QUOTES); ?>"
+        <img class="bf-banner-avatar" src="<?php echo htmlspecialchars($__av176, ENT_QUOTES); ?>"
              alt="<?php echo htmlspecialchars($siteName, ENT_QUOTES); ?>" width="92" height="92" decoding="async">
         <h1 class="bf-banner-title"><?php echo htmlspecialchars($heroT, ENT_QUOTES); ?></h1>
         <p class="bf-banner-sub" data-bf-text="<?php echo htmlspecialchars($heroS, ENT_QUOTES); ?>"><span class="bf-typing"><?php echo htmlspecialchars($heroS, ENT_QUOTES); ?></span><i class="bf-caret" aria-hidden="true"></i></p>
@@ -366,9 +371,9 @@ ob_start();   // 整页缓冲：footer 结尾统一落盘做页面缓存
             <?php if (!$bgData['custom']): ?>
             <img src="<?php echo htmlspecialchars($bgData['webp'], ENT_QUOTES); ?>"
                  srcset="<?php echo htmlspecialchars($bgData['srcset'], ENT_QUOTES); ?>" sizes="340px"
-                 alt="本站封面" width="340" height="255" fetchpriority="high" decoding="async">
+                 alt="本站封面" width="340" height="255" loading="lazy" fetchpriority="low" decoding="async">
             <?php else: ?>
-            <img src="<?php echo htmlspecialchars($bgData['src'], ENT_QUOTES); ?>" alt="本站封面" width="340" height="255" fetchpriority="high" decoding="async">
+            <img src="<?php echo htmlspecialchars($bgData['src'], ENT_QUOTES); ?>" alt="本站封面" width="340" height="255" loading="lazy" fetchpriority="low" decoding="async">
             <?php endif; ?>
             <figcaption>某个下午，随手拍的</figcaption>
         </figure>
@@ -390,15 +395,7 @@ ob_start();   // 整页缓冲：footer 结尾统一落盘做页面缓存
     <div class="dm-layer" id="dmLayer" aria-hidden="true"></div>
 
     <div class="ht-inner">
-        <?php
-        /* 默认头像内联成 data URI：省一次请求，也避免首屏「先空后图」的闪 */
-        $__avUrl = wbclean_avatar();
-        $__avFile = __DIR__ . '/assets/avatar-176.webp';
-        if (strpos($__avUrl, 'assets/avatar') !== false && is_readable($__avFile)) {
-            $__avUrl = 'data:image/webp;base64,' . base64_encode((string)file_get_contents($__avFile));
-        }
-        ?>
-        <img class="ht-avatar" src="<?php echo htmlspecialchars($__avUrl, ENT_QUOTES); ?>"
+        <img class="ht-avatar" src="<?php echo htmlspecialchars($__av176, ENT_QUOTES); ?>"
              alt="<?php echo htmlspecialchars($siteName, ENT_QUOTES); ?>" width="88" height="88" decoding="async">
         <h1 class="ht-title"><?php echo htmlspecialchars($heroT, ENT_QUOTES); ?></h1>
         <p class="ht-sub"><?php echo htmlspecialchars($heroS, ENT_QUOTES); ?></p>
